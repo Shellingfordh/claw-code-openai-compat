@@ -54,7 +54,10 @@ use runtime::{
 };
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
-use tools::{execute_tool, mvp_tool_specs, GlobalToolRegistry, RuntimeToolDefinition, ToolSearchOutput};
+use tools::{
+    execute_tool, mvp_tool_specs, GlobalToolRegistry, ProviderRuntimeClient, RuntimeToolDefinition,
+    ToolSearchOutput,
+};
 
 const DEFAULT_MODEL: &str = "claude-opus-4-6";
 fn max_tokens_for_model(model: &str) -> u32 {
@@ -2808,18 +2811,20 @@ struct RuntimeMcpState {
 }
 
 struct BuiltRuntime {
-    runtime: Option<ConversationRuntime<AnthropicRuntimeClient, CliToolExecutor>>,
+    runtime: Option<ConversationRuntime<ProviderRuntimeClient, CliToolExecutor>>,
     plugin_registry: PluginRegistry,
     plugins_active: bool,
     mcp_state: Option<Arc<Mutex<RuntimeMcpState>>>,
     mcp_active: bool,
+    emit_output: bool,
 }
 
 impl BuiltRuntime {
     fn new(
-        runtime: ConversationRuntime<AnthropicRuntimeClient, CliToolExecutor>,
+        runtime: ConversationRuntime<ProviderRuntimeClient, CliToolExecutor>,
         plugin_registry: PluginRegistry,
         mcp_state: Option<Arc<Mutex<RuntimeMcpState>>>,
+        emit_output: bool,
     ) -> Self {
         Self {
             runtime: Some(runtime),
@@ -2827,6 +2832,7 @@ impl BuiltRuntime {
             plugins_active: true,
             mcp_state,
             mcp_active: true,
+            emit_output,
         }
     }
 
@@ -2862,7 +2868,7 @@ impl BuiltRuntime {
 }
 
 impl Deref for BuiltRuntime {
-    type Target = ConversationRuntime<AnthropicRuntimeClient, CliToolExecutor>;
+    type Target = ConversationRuntime<ProviderRuntimeClient, CliToolExecutor>;
 
     fn deref(&self) -> &Self::Target {
         self.runtime
@@ -3402,6 +3408,12 @@ impl LiveCli {
                     &mut stdout,
                 )?;
                 println!();
+                if !self.runtime.emit_output {
+                    let final_text = final_assistant_text(&summary);
+                    if !final_text.trim().is_empty() {
+                        println!("{final_text}");
+                    }
+                }
                 if let Some(event) = summary.auto_compaction {
                     println!(
                         "{}",
@@ -6154,17 +6166,14 @@ fn build_runtime_with_plugin_state(
     plugin_registry.initialize()?;
     let policy = permission_policy(permission_mode, &feature_config, &tool_registry)
         .map_err(std::io::Error::other)?;
+    let client_allowed_tools = enable_tools
+        .then(|| allowed_tools.clone())
+        .flatten();
+    let runtime_emit_output = false;
     let mut runtime = ConversationRuntime::new_with_features(
         session,
-        AnthropicRuntimeClient::new(
-            session_id,
-            model,
-            enable_tools,
-            emit_output,
-            allowed_tools.clone(),
-            tool_registry.clone(),
-            progress_reporter,
-        )?,
+        ProviderRuntimeClient::new(model, client_allowed_tools)
+            .map_err(std::io::Error::other)?,
         CliToolExecutor::new(
             allowed_tools.clone(),
             emit_output,
@@ -6178,7 +6187,12 @@ fn build_runtime_with_plugin_state(
     if emit_output {
         runtime = runtime.with_hook_progress_reporter(Box::new(CliHookProgressReporter));
     }
-    Ok(BuiltRuntime::new(runtime, plugin_registry, mcp_state))
+    Ok(BuiltRuntime::new(
+        runtime,
+        plugin_registry,
+        mcp_state,
+        runtime_emit_output,
+    ))
 }
 
 struct CliHookProgressReporter;

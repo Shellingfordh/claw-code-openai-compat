@@ -3367,7 +3367,7 @@ fn build_agent_runtime(
         .clone()
         .unwrap_or_else(|| DEFAULT_AGENT_MODEL.to_string());
     let allowed_tools = job.allowed_tools.clone();
-    let api_client = ProviderRuntimeClient::new(model, allowed_tools.clone())?;
+    let api_client = ProviderRuntimeClient::new(model, Some(allowed_tools.clone()))?;
     let permission_policy = agent_permission_policy();
     let tool_executor = SubagentToolExecutor::new(allowed_tools)
         .with_enforcer(PermissionEnforcer::new(permission_policy.clone()));
@@ -3705,23 +3705,23 @@ struct ProviderEntry {
     client: ProviderClient,
 }
 
-struct ProviderRuntimeClient {
+pub struct ProviderRuntimeClient {
     runtime: tokio::runtime::Runtime,
     chain: Vec<ProviderEntry>,
-    allowed_tools: BTreeSet<String>,
+    allowed_tools: Option<BTreeSet<String>>,
 }
 
 impl ProviderRuntimeClient {
     #[allow(clippy::needless_pass_by_value)]
-    fn new(model: String, allowed_tools: BTreeSet<String>) -> Result<Self, String> {
+    pub fn new(model: String, allowed_tools: Option<BTreeSet<String>>) -> Result<Self, String> {
         let fallback_config = load_provider_fallback_config();
         Self::new_with_fallback_config(model, allowed_tools, &fallback_config)
     }
 
     #[allow(clippy::needless_pass_by_value)]
-    fn new_with_fallback_config(
+    pub fn new_with_fallback_config(
         model: String,
-        allowed_tools: BTreeSet<String>,
+        allowed_tools: Option<BTreeSet<String>>,
         fallback_config: &ProviderFallbackConfig,
     ) -> Result<Self, String> {
         let primary_model = fallback_config
@@ -3768,7 +3768,7 @@ fn load_provider_fallback_config() -> ProviderFallbackConfig {
 
 impl ApiClient for ProviderRuntimeClient {
     fn stream(&mut self, request: ApiRequest) -> Result<Vec<AssistantEvent>, RuntimeError> {
-        let tools = tool_specs_for_allowed_tools(Some(&self.allowed_tools))
+        let tools = tool_specs_for_allowed_tools(self.allowed_tools.as_ref())
             .into_iter()
             .map(|spec| ToolDefinition {
                 name: spec.name.to_string(),
@@ -3778,7 +3778,11 @@ impl ApiClient for ProviderRuntimeClient {
             .collect::<Vec<_>>();
         let messages = convert_messages(&request.messages);
         let system = (!request.system_prompt.is_empty()).then(|| request.system_prompt.join("\n\n"));
-        let tool_choice = (!self.allowed_tools.is_empty()).then_some(ToolChoice::Auto);
+        let tool_choice = self
+            .allowed_tools
+            .as_ref()
+            .is_some_and(|allowed| !allowed.is_empty())
+            .then_some(ToolChoice::Auto);
 
         let runtime = &self.runtime;
         let chain = &self.chain;
@@ -7853,7 +7857,7 @@ printf 'pwsh:%s' "$1"
         // when
         let client = ProviderRuntimeClient::new_with_fallback_config(
             "claude-sonnet-4-6".to_string(),
-            BTreeSet::new(),
+            Some(BTreeSet::new()),
             &fallback_config,
         )
         .expect("primary-only chain should construct");
@@ -7886,7 +7890,7 @@ printf 'pwsh:%s' "$1"
         // when
         let client = ProviderRuntimeClient::new_with_fallback_config(
             "claude-sonnet-4-6".to_string(),
-            BTreeSet::new(),
+            Some(BTreeSet::new()),
             &fallback_config,
         )
         .expect("chain with fallbacks should construct");
@@ -7925,7 +7929,7 @@ printf 'pwsh:%s' "$1"
         // when
         let client = ProviderRuntimeClient::new_with_fallback_config(
             "claude-haiku-4-5-20251213".to_string(),
-            BTreeSet::new(),
+            Some(BTreeSet::new()),
             &fallback_config,
         )
         .expect("chain with primary override should construct");
@@ -7966,7 +7970,7 @@ printf 'pwsh:%s' "$1"
         // when
         let client = ProviderRuntimeClient::new_with_fallback_config(
             "claude-sonnet-4-6".to_string(),
-            BTreeSet::new(),
+            Some(BTreeSet::new()),
             &fallback_config,
         )
         .expect("chain construction should not fail when only some fallbacks are unavailable");
